@@ -1,0 +1,25 @@
+# Build artifacts
+out/
+dist/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.order
+modules.builtin*
+*.rej
+*.orig
+*.tar.gz
+*.tar.bz2
+*.zip
+*.img
+*.dtb
+*.dtbo
+*.tmp
+.tmp_*
+*.dwo
+.config
+.config.old
+include/config/
+include/generated/
+arch/*/include/generated/
