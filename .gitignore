@@ -15,6 +15,7 @@ modules.builtin*
 *.img
 *.dtb
 *.dtbo
+!scripts/Makefile.dtbo
 *.tmp
 .tmp_*
 *.dwo
