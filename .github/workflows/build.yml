@@ -1,0 +1,192 @@
+name: Build Damselette Kernel B2Q
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build SM-F711B (b2q) One UI 7 Kernel
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev cpio \
+            device-tree-compiler python3 python-is-python3 zip lz4 zstd git curl rsync
+          sudo apt-get install -y -qq libtinfo5 || sudo apt-get install -y -qq libncurses5 || true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download toolchains (AOSP Clang r383902b1 + GCC 4.9)
+        run: |
+          mkdir -p "$HOME/tc/clang"
+          curl -fsSL -o /tmp/clang.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-11.0.0_r48/clang-r383902b1.tar.gz"
+          tar -xzf /tmp/clang.tar.gz -C "$HOME/tc/clang"
+          rm -f /tmp/clang.tar.gz
+          git clone --depth=1 -b android12L-release \
+            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 \
+            "$HOME/tc/gcc64"
+          git clone --depth=1 -b android12L-release \
+            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9 \
+            "$HOME/tc/gcc32"
+          "$HOME/tc/clang/bin/clang" --version
+          "$HOME/tc/gcc64/bin/aarch64-linux-android-ld" --version | head -n 1
+
+      - name: Configure and verify defconfig
+        run: |
+          export PATH="$HOME/tc/clang/bin:$HOME/tc/gcc64/bin:$HOME/tc/gcc32/bin:$PATH"
+          chmod +x tools/dtc || true
+          if ./tools/dtc --version >/dev/null 2>&1; then
+            DTC_BIN="$(pwd)/tools/dtc"
+          else
+            DTC_BIN="$(which dtc)"
+          fi
+          echo "DTC_BIN=$DTC_BIN" >> "$GITHUB_ENV"
+
+          mkdir -p out
+          make -j"$(nproc)" -C "$(pwd)" O="$(pwd)/out" \
+            DTC_EXT="$DTC_BIN" \
+            CONFIG_BUILD_ARM64_DT_OVERLAY=y \
+            ARCH=arm64 \
+            CROSS_COMPILE="$HOME/tc/gcc64/bin/aarch64-linux-android-" \
+            CROSS_COMPILE_ARM32="$HOME/tc/gcc32/bin/arm-linux-androideabi-" \
+            REAL_CC="$HOME/tc/clang/bin/clang" \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            LD=ld.lld \
+            DISABLE_WRAPPER=1 \
+            CONFIG_SECTION_MISMATCH_WARN_ONLY=y \
+            LOCALVERSION= \
+            vendor/b2q_eur_openx_defconfig
+
+          echo "=== Verifying out/.config ==="
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|# CONFIG_FASTUH_KDP|# CONFIG_SECURITY_DEFEX|# CONFIG_PROCA|# CONFIG_FIVE)' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-qgki-30959342-abF711BTBSIJZF2"$' out/.config
+          grep -q '^# CONFIG_FASTUH_KDP is not set$' out/.config
+          grep -q '^# CONFIG_SECURITY_DEFEX is not set$' out/.config
+
+      - name: Build kernel Image
+        run: |
+          export PATH="$HOME/tc/clang/bin:$HOME/tc/gcc64/bin:$HOME/tc/gcc32/bin:$PATH"
+          set -o pipefail
+          make -j"$(nproc)" -C "$(pwd)" O="$(pwd)/out" \
+            DTC_EXT="$DTC_BIN" \
+            CONFIG_BUILD_ARM64_DT_OVERLAY=y \
+            ARCH=arm64 \
+            CROSS_COMPILE="$HOME/tc/gcc64/bin/aarch64-linux-android-" \
+            CROSS_COMPILE_ARM32="$HOME/tc/gcc32/bin/arm-linux-androideabi-" \
+            REAL_CC="$HOME/tc/clang/bin/clang" \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            LD=ld.lld \
+            DISABLE_WRAPPER=1 \
+            CONFIG_SECTION_MISMATCH_WARN_ONLY=y \
+            LOCALVERSION= \
+            Image 2>&1 | tee build.log
+
+      - name: Verify kernel output and symbols
+        run: |
+          test -s out/arch/arm64/boot/Image
+          ls -lh out/arch/arm64/boot/Image
+          cat out/include/generated/utsrelease.h
+          grep -q '"5.4.274-qgki-30959342-abF711BTBSIJZF2"' out/include/generated/utsrelease.h
+
+          for sym in \
+            kernelsu_init \
+            ksu_handle_sys_reboot \
+            ksu_handle_execveat_ksud \
+            ksu_handle_execveat_sucompat \
+            susfs_init \
+            susfs_add_sus_path \
+            susfs_set_priority_uid_filter; do
+            echo "Checking symbol: $sym"
+            grep -w "$sym" out/System.map
+          done
+
+      - name: Package Image and AnyKernel3 ZIP
+        run: |
+          mkdir -p dist
+          cp -f out/arch/arm64/boot/Image dist/Image
+          cp -f out/.config dist/defconfig_used.txt
+          cp -f out/include/generated/utsrelease.h dist/utsrelease.h
+
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
+          rm -rf /tmp/AnyKernel3/.git
+          cat << 'AK3EOF' > /tmp/AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## Damselette Kernel B2Q (SM-F711B / One UI 7)
+
+          properties() { '
+          kernel.string=Damselette Kernel B2Q (KSU-Next + SuSFS v2.4.0)
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=b2q
+          device.name2=SM-F711B
+          supported.versions=15
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          }
+
+          BLOCK=/dev/block/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          AK3EOF
+
+          cp -f out/arch/arm64/boot/Image /tmp/AnyKernel3/Image
+          ZIP_NAME="Damselette_Kernel_B2Q-5.4.274-KSUN-SuSFS2.4.0-$(date -u +%Y%m%d).zip"
+          (cd /tmp/AnyKernel3 && zip -r9 "$OLDPWD/dist/$ZIP_NAME" . -x '*.git*')
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Damselette_Kernel_B2Q
+          path: dist/
+          retention-days: 14
+
+      - name: Upload build log on failure
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-failure-log
+          path: |
+            build.log
+            out/.config
+          retention-days: 7
