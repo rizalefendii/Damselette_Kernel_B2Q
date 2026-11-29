@@ -80,13 +80,15 @@ jobs:
             vendor/b2q_eur_openx_defconfig
 
           echo "=== Verifying out/.config ==="
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|# CONFIG_FASTUH_KDP|# CONFIG_SECURITY_DEFEX|# CONFIG_PROCA|# CONFIG_FIVE)' out/.config
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_MANUAL_HOOK|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|# CONFIG_FASTUH|# CONFIG_SECURITY_DEFEX|# CONFIG_PROCA|# CONFIG_FIVE)' out/.config
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
           grep -q '^CONFIG_LOCALVERSION="-qgki-30959342-abF711BTBSIJZF2"$' out/.config
-          grep -q '^# CONFIG_FASTUH_KDP is not set$' out/.config
-          grep -q '^# CONFIG_SECURITY_DEFEX is not set$' out/.config
+          ! grep -q '^CONFIG_FASTUH' out/.config
+          ! grep -q '^CONFIG_SECURITY_DEFEX=y$' out/.config
+          ! grep -q '^CONFIG_PROCA=y$' out/.config
+          ! grep -q '^CONFIG_FIVE=y$' out/.config
 
       - name: Build kernel Image
         run: |
@@ -167,6 +169,7 @@ jobs:
           split_boot;
           flash_boot;
           AK3EOF
+          sed -i 's/^          //' /tmp/AnyKernel3/anykernel.sh
 
           cp -f out/arch/arm64/boot/Image /tmp/AnyKernel3/Image
           ZIP_NAME="Damselette_Kernel_B2Q-5.4.274-KSUN-SuSFS2.4.0-$(date -u +%Y%m%d).zip"
