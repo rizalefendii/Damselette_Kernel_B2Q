@@ -460,3 +460,27 @@ int a6xx_build_rpmh_tables(struct adreno_device *adreno_dev)
 
 	return build_bw_table(adreno_dev);
 }
+
+int a6xx_rebuild_dcvs_table(struct adreno_device *adreno_dev)
+{
+	return build_dcvs_table(adreno_dev);
+}
+
+int a6xx_get_gfx_voltage_corners(u16 *out, unsigned int max_entries)
+{
+	struct rpmh_arc_vals gx_arc;
+	unsigned int i, count = 0;
+
+	if (!out || !max_entries)
+		return -EINVAL;
+
+	if (rpmh_arc_cmds(&gx_arc, "gfx.lvl") || !gx_arc.val || !gx_arc.num)
+		return -ENODEV;
+
+	for (i = 0; i < gx_arc.num && count < max_entries; i++) {
+		if (gx_arc.val[i] >= RPMH_REGULATOR_LEVEL_MIN_SVS)
+			out[count++] = gx_arc.val[i];
+	}
+
+	return (int)count;
+}

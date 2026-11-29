@@ -241,6 +241,8 @@ struct gmu_memdesc *reserve_gmu_kernel_block(struct a6xx_gmu_device *gmu,
  * Return: 0 on success and negative error on failure
  */
 int a6xx_build_rpmh_tables(struct adreno_device *adreno_dev);
+int a6xx_rebuild_dcvs_table(struct adreno_device *adreno_dev);
+int a6xx_get_gfx_voltage_corners(u16 *out, unsigned int max_entries);
 
 /**
  * a6xx_gmu_gx_is_on - Check if GX is on
