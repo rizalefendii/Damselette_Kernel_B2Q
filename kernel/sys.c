@@ -205,6 +205,35 @@ out:
 extern bool susfs_is_priority_uid_filtered(uid_t uid);
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 
+static bool is_app_prio_uid_hidden(const struct cred *cred, kuid_t target_kuid)
+{
+	uid_t caller_uid, target_uid;
+
+	if (!test_thread_flag(TIF_SECCOMP))
+		return false;
+
+	caller_uid = from_kuid_munged(cred->user_ns, cred->uid);
+	target_uid = from_kuid_munged(cred->user_ns, target_kuid);
+
+	if (caller_uid < 10000U || target_uid < 10000U)
+		return false;
+
+	if (caller_uid >= 100000U)
+		caller_uid %= 100000U;
+
+	if (caller_uid > 89999U && cred->user_ns && cred->user_ns != &init_user_ns)
+		caller_uid = 0;
+
+	if (target_uid > 89999U) {
+		if (cred->user_ns && cred->user_ns != &init_user_ns)
+			target_uid = 0;
+		else if (target_uid >= 100000U)
+			target_uid %= 100000U;
+	}
+
+	return caller_uid != target_uid;
+}
+
 SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
 {
 	struct task_struct *g, *p;
@@ -254,6 +283,8 @@ SYSCALL_DEFINE3(setpriority, int, which, int, who, int, niceval)
 			if (cred->uid.val >= 10000 && susfs_is_priority_uid_filtered(uid.val))
 				goto out_unlock;
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+			if (is_app_prio_uid_hidden(cred, uid))
+				goto out_unlock;
 			user = find_user(uid);
 			if (!user)
 				goto out_unlock;	/* No processes for this user */
@@ -326,6 +357,8 @@ SYSCALL_DEFINE2(getpriority, int, which, int, who)
 			if (cred->uid.val >= 10000 && susfs_is_priority_uid_filtered(uid.val))
 				goto out_unlock;
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+			if (is_app_prio_uid_hidden(cred, uid))
+				goto out_unlock;
 			user = find_user(uid);
 			if (!user)
 				goto out_unlock;	/* No processes for this user */
