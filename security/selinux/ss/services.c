@@ -45,6 +45,7 @@
 #include <linux/errno.h>
 #include <linux/in.h>
 #include <linux/sched.h>
+#include <linux/cred.h>
 #include <linux/audit.h>
 #include <linux/mutex.h>
 #include <linux/vmalloc.h>
@@ -63,6 +64,12 @@
 #include "objsec.h"
 #include "netlabel.h"
 #include "xfrm.h"
+
+#ifdef CONFIG_KSU
+extern bool ksu_selinux_hide_is_enabled(void);
+extern bool ksu_selinux_hide_is_hidden_type(const char *type_name);
+extern bool ksu_selinux_hide_is_dirty_type_pair(const char *stype, const char *ttype);
+#endif
 #include "ebitmap.h"
 #include "audit.h"
 
@@ -1201,6 +1208,29 @@ void security_compute_av_user(struct selinux_state *state,
 	context_struct_compute_av(policydb, scontext, tcontext, tclass, avd,
 				  NULL);
  out:
+#ifdef CONFIG_KSU
+	if (current_uid().val >= 10000 && ksu_selinux_hide_is_enabled()) {
+		avd->seqno = 1;
+		if (ss_initialized && scontext && tcontext) {
+			const char *sname = sym_name(policydb, SYM_TYPES, scontext->type - 1);
+			const char *tname = sym_name(policydb, SYM_TYPES, tcontext->type - 1);
+
+			if (sname && tname) {
+				if (ksu_selinux_hide_is_dirty_type_pair(sname, tname)) {
+					avd->allowed = 0;
+					avd->auditallow = 0;
+					avd->auditdeny = 0xffffffff;
+					avd->flags = 0;
+				} else if (!strcmp(sname, "system_server") &&
+					   !strcmp(tname, "system_server") &&
+					   tclass && tclass <= policydb->p_classes.nprim &&
+					   !strcmp(sym_name(policydb, SYM_CLASSES, tclass - 1), "process")) {
+					avd->allowed &= ~string_to_av_perm(policydb, tclass, "execmem");
+				}
+			}
+		}
+	}
+#endif
 	read_unlock(&state->ss->policy_rwlock);
 	return;
 allow:
@@ -1409,13 +1439,17 @@ static int string_to_context_struct(struct policydb *pol,
 				    struct sidtab *sidtabp,
 				    char *scontext,
 				    struct context *ctx,
-				    u32 def_sid)
+				    u32 def_sid,
+				    bool filter_hidden)
 {
 	struct role_datum *role;
 	struct type_datum *typdatum;
 	struct user_datum *usrdatum;
 	char *scontextp, *p, oldc;
 	int rc = 0;
+#ifdef CONFIG_KSU
+	bool hidden = false;
+#endif
 
 	context_init(ctx);
 
@@ -1462,8 +1496,15 @@ static int string_to_context_struct(struct policydb *pol,
 	oldc = *p;
 	*p++ = 0;
 
+#ifdef CONFIG_KSU
+	hidden = filter_hidden && ksu_selinux_hide_is_hidden_type(scontextp);
+#endif
 	typdatum = hashtab_search(pol->p_types.table, scontextp);
-	if (!typdatum || typdatum->attribute)
+	if (!typdatum || typdatum->attribute
+#ifdef CONFIG_KSU
+	    || hidden
+#endif
+	   )
 		goto out;
 
 	ctx->type = typdatum->value;
@@ -1522,7 +1563,7 @@ static int context_struct_to_sid(struct selinux_state *state,
 static int security_context_to_sid_core(struct selinux_state *state,
 					const char *scontext, u32 scontext_len,
 					u32 *sid, u32 def_sid, gfp_t gfp_flags,
-					int force)
+					int force, bool filter_hidden)
 {
 	struct policydb *policydb;
 	struct sidtab *sidtab;
@@ -1564,7 +1605,7 @@ static int security_context_to_sid_core(struct selinux_state *state,
 	policydb = &state->ss->policydb;
 	sidtab = state->ss->sidtab;
 	rc = string_to_context_struct(policydb, sidtab, scontext2,
-				      &context, def_sid);
+				      &context, def_sid, filter_hidden);
 	if (rc == -EINVAL && force) {
 		context.str = str;
 		context.len = strlen(str) + 1;
@@ -1598,7 +1639,7 @@ int security_context_to_sid(struct selinux_state *state,
 			    gfp_t gfp)
 {
 	return security_context_to_sid_core(state, scontext, scontext_len,
-					    sid, SECSID_NULL, gfp, 0);
+					    sid, SECSID_NULL, gfp, 0, false);
 }
 
 int security_context_str_to_sid(struct selinux_state *state,
@@ -1606,6 +1647,26 @@ int security_context_str_to_sid(struct selinux_state *state,
 {
 	return security_context_to_sid(state, scontext, strlen(scontext),
 				       sid, gfp);
+}
+
+int security_context_to_sid_user(struct selinux_state *state,
+				 const char *scontext, u32 scontext_len,
+				 u32 *sid, gfp_t gfp)
+{
+	bool filter = false;
+
+#ifdef CONFIG_KSU
+	filter = (current_uid().val >= 10000);
+#endif
+	return security_context_to_sid_core(state, scontext, scontext_len,
+					    sid, SECSID_NULL, gfp, 0, filter);
+}
+
+int security_context_str_to_sid_user(struct selinux_state *state,
+				     const char *scontext, u32 *sid, gfp_t gfp)
+{
+	return security_context_to_sid_user(state, scontext, strlen(scontext),
+					    sid, gfp);
 }
 
 /**
@@ -1631,7 +1692,7 @@ int security_context_to_sid_default(struct selinux_state *state,
 				    u32 *sid, u32 def_sid, gfp_t gfp_flags)
 {
 	return security_context_to_sid_core(state, scontext, scontext_len,
-					    sid, def_sid, gfp_flags, 1);
+					    sid, def_sid, gfp_flags, 1, false);
 }
 
 int security_context_to_sid_force(struct selinux_state *state,
@@ -1639,7 +1700,7 @@ int security_context_to_sid_force(struct selinux_state *state,
 				  u32 *sid)
 {
 	return security_context_to_sid_core(state, scontext, scontext_len,
-					    sid, SECSID_NULL, GFP_KERNEL, 1);
+					    sid, SECSID_NULL, GFP_KERNEL, 1, false);
 }
 
 static int compute_sid_handle_invalid_context(
@@ -2024,7 +2085,7 @@ static int convert_context(struct context *oldc, struct context *newc, void *p)
 			return -ENOMEM;
 
 		rc = string_to_context_struct(args->newp, NULL, s,
-					      newc, SECSID_NULL);
+					      newc, SECSID_NULL, false);
 		if (rc == -EINVAL) {
 			/*
 			 * Retain string representation for later mapping.

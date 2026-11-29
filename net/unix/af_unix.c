@@ -113,6 +113,7 @@
 #include <linux/security.h>
 #include <linux/freezer.h>
 #include <linux/file.h>
+#include <linux/cred.h>
 
 #include "scm.h"
 
@@ -974,6 +975,10 @@ static struct sock *unix_find_other(struct net *net,
 		}
 	} else {
 		err = -ECONNREFUSED;
+		if (current_uid().val >= 10000 &&
+		    len == offsetof(struct sockaddr_un, sun_path) + 13 &&
+		    memcmp(sunname->sun_path + 1, "jdwp-control", 12) == 0)
+			goto fail;
 		u = unix_find_socket_byname(net, sunname, len, type, hash);
 		if (u) {
 			struct dentry *dentry;

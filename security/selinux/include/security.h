@@ -290,6 +290,14 @@ int security_context_to_sid(struct selinux_state *state,
 int security_context_str_to_sid(struct selinux_state *state,
 				const char *scontext, u32 *out_sid, gfp_t gfp);
 
+int security_context_to_sid_user(struct selinux_state *state,
+				 const char *scontext, u32 scontext_len,
+				 u32 *out_sid, gfp_t gfp);
+
+int security_context_str_to_sid_user(struct selinux_state *state,
+				     const char *scontext, u32 *out_sid,
+				     gfp_t gfp);
+
 int security_context_to_sid_default(struct selinux_state *state,
 				    const char *scontext, u32 scontext_len,
 				    u32 *out_sid, u32 def_sid, gfp_t gfp_flags);
