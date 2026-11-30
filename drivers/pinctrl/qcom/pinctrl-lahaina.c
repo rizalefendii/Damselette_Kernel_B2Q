@@ -1947,6 +1947,16 @@ static const int lahaina_reserved_gpios[] = {
 	-1
 };
 
+#if !IS_ENABLED(CONFIG_MST_LDO)
+static const int lahaina_reserved_gpios_mst[] = {
+#if !defined(CONFIG_SEC_FACTORY)
+	52, 53, 54, 55,
+#endif
+	30, 31,
+	-1
+};
+#endif
+
 static struct pinctrl_qup lahaina_qup_regs[] = {
 	QUP_I3C(8, QUP_I3C_8_MODE_OFFSET),
 	QUP_I3C(14, QUP_I3C_14_MODE_OFFSET),
@@ -2029,12 +2039,27 @@ static int lahaina_pinctrl_no_wake_probe(struct platform_device *pdev)
 static int lahaina_pinctrl_probe(struct platform_device *pdev)
 {
 	int length, ret;
+#if !IS_ENABLED(CONFIG_MST_LDO)
+	struct device_node *mst_np;
+#endif
 
 	if (of_find_property(pdev->dev.of_node, "wakeup-disabled-gpios", &length)) {
 		ret = lahaina_pinctrl_no_wake_probe(pdev);
 		if (ret)
 			return ret;
 	}
+
+#if !IS_ENABLED(CONFIG_MST_LDO)
+	mst_np = of_find_compatible_node(NULL, NULL, "sec-mst");
+	if (mst_np) {
+		if (of_device_is_available(mst_np)) {
+			lahaina_pinctrl.reserved_gpios = lahaina_reserved_gpios_mst;
+			pr_info("%s: sec-mst DT node active, reserving TZ GPIOs 30, 31\n",
+				__func__);
+		}
+		of_node_put(mst_np);
+	}
+#endif
 
 	ret = msm_pinctrl_probe(pdev, &lahaina_pinctrl);
 	if (ret)
